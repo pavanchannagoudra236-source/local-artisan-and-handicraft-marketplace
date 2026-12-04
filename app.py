@@ -1,13 +1,14 @@
-
 from flask import Flask, render_template, request, redirect, url_for, session, flash
 import sqlite3
+import os
 from werkzeug.security import generate_password_hash, check_password_hash
 from functools import wraps
 
 app = Flask(__name__)
-app.secret_key = "change-this-to-a-long-random-secret"
+app.secret_key = "craftconnect-secret-key-change-in-production"
 
-DATABASE = "marketplace.db"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATABASE = os.path.join(BASE_DIR, "marketplace.db")
 
 
 # ---------------------------------
@@ -23,68 +24,8 @@ def get_db():
 
 # Create database tables
 def initialize_database():
-
-    db = get_db()
-
-    db.executescript("""
-    CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        email TEXT UNIQUE NOT NULL,
-        password TEXT NOT NULL,
-        role TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS products (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        artisan_id INTEGER NOT NULL,
-        name TEXT NOT NULL,
-        description TEXT,
-        category TEXT,
-        price REAL NOT NULL,
-        image TEXT,
-        FOREIGN KEY (artisan_id) REFERENCES users(id)
-    );
-
-    CREATE TABLE IF NOT EXISTS orders (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        customer_id INTEGER NOT NULL,
-        total REAL NOT NULL,
-        address TEXT NOT NULL,
-        status TEXT DEFAULT 'Pending',
-        FOREIGN KEY (customer_id) REFERENCES users(id)
-    );
-
-    CREATE TABLE IF NOT EXISTS order_items (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        order_id INTEGER NOT NULL,
-        product_id INTEGER NOT NULL,
-        quantity INTEGER NOT NULL,
-        price REAL NOT NULL,
-        FOREIGN KEY (order_id) REFERENCES orders(id),
-        FOREIGN KEY (product_id) REFERENCES products(id)
-    );
-    """)
-
-    # Create demo admin account
-    admin = db.execute(
-        "SELECT id FROM users WHERE email = ?",
-        ("admin@craft.com",)
-    ).fetchone()
-
-    if not admin:
-        db.execute("""
-            INSERT INTO users(name,email,password,role)
-            VALUES(?,?,?,?)
-        """, (
-            "Administrator",
-            "admin@craft.com",
-            generate_password_hash("admin123"),
-            "admin"
-        ))
-
-    db.commit()
-    db.close()
+    from database import create_tables
+    create_tables()
 
 
 # ---------------------------------
@@ -270,7 +211,10 @@ def artisan():
         name = request.form["name"].strip()
         description = request.form["description"].strip()
         category = request.form["category"]
-        price = float(request.form["price"])
+        try:
+            price = float(request.form["price"])
+        except ValueError:
+            price = 0.0
         image = request.form.get("image", "").strip()
 
         if not name or price <= 0:
@@ -678,4 +622,5 @@ if __name__ == "__main__":
 
     initialize_database()
 
-    app.run(debug=True)
+    print("CraftConnect server starting at http://127.0.0.1:5000")
+    app.run(debug=True, port=5000)

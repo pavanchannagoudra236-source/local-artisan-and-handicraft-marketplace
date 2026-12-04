@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>CraftConnect - Artisan Marketplace</title>
+
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+<body>
+
+<header>
+    <h2>🪷 CraftConnect</h2>
+
+    <nav>
+        <a href="/">Home</a>
+        <a href="/marketplace">Marketplace</a>
+
+        {% if session.get('role') == 'artisan' %}
+            <a href="/artisan">Artisan Dashboard</a>
+        {% elif session.get('role') == 'customer' %}
+            <a href="/customer">Customer Dashboard</a>
+            <a href="/cart">Cart 🛒</a>
+        {% elif session.get('role') == 'admin' %}
+            <a href="/admin">Admin Dashboard</a>
+        {% endif %}
+
+        {% if session.get('user_id') %}
+            <a href="/logout">Logout</a>
+        {% else %}
+            <a href="/login">Login</a>
+            <a href="/register">Register</a>
+        {% endif %}
+    </nav>
+</header>
+
+<main class="container">
+
+    {% with messages = get_flashed_messages() %}
+        {% for message in messages %}
+            <div class="message">{{ message }}</div>
+        {% endfor %}
+    {% endwith %}
+
+
+    <!-- HOME PAGE -->
+    {% if page == 'home' %}
+
+        <section class="hero">
+            <h1>Local Artisan & Handicraft Marketplace</h1>
+
+            <p>
+                Discover handmade treasures.
+                Support talented local artisans.
+                Preserve traditional crafts.
+            </p>
+
+            <a class="button" href="/marketplace">
+                Explore Marketplace
+            </a>
+        </section>
+
+        <h2>Why Choose CraftConnect?</h2>
+
+        <div class="grid">
+            <div class="card">
+                <h3>🎨 Local Artisans</h3>
+                <p>Support talented craft makers.</p>
+            </div>
+
+            <div class="card">
+                <h3>🛍️ Handmade Products</h3>
+                <p>Discover unique handmade crafts.</p>
+            </div>
+
+            <div class="card">
+                <h3>🌱 Community Support</h3>
+                <p>Promote local businesses and traditions.</p>
+            </div>
+        </div>
+
+
+    <!-- REGISTRATION -->
+    {% elif page == 'register' %}
+
+        <div class="form-box">
+            <h2>User Registration</h2>
+
+            <form method="POST" action="/register">
+
+                <label>Full Name</label>
+                <input name="name" required>
+
+                <label>Email Address</label>
+                <input type="email" name="email" required>
+
+                <label>Password (minimum 8 characters)</label>
+                <input type="password" name="password"
+                       minlength="8" required>
+
+                <label>Account Type</label>
+
+                <select name="role">
+                    <option value="customer">Customer</option>
+                    <option value="artisan">Artisan</option>
+                </select>
+
+                <button>Register</button>
+
+            </form>
+        </div>
+
+
+    <!-- LOGIN -->
+    {% elif page == 'login' %}
+
+        <div class="form-box">
+            <h2>User Login</h2>
+
+            <form method="POST" action="/login">
+
+                <label>Email Address</label>
+                <input type="email" name="email" required>
+
+                <label>Password</label>
+                <input type="password" name="password" required>
+
+                <button>Login</button>
+
+            </form>
+
+            <p class="small">
+                Demo Admin Login:<br>
+                admin@craft.com / admin123
+            </p>
+        </div>
+
+
+    <!-- PRODUCT MARKETPLACE -->
+    {% elif page == 'marketplace' %}
+
+        <h1>Product Marketplace</h1>
+        <p>Explore beautiful handmade products from local artisans.</p>
+
+        <form method="GET" action="/marketplace" class="search-form">
+
+            <input name="search"
+                   placeholder="Search handmade products...">
+
+            <select name="category">
+                <option value="">All Categories</option>
+                <option>Pottery</option>
+                <option>Jewellery</option>
+                <option>Wood Crafts</option>
+                <option>Bamboo Crafts</option>
+                <option>Paintings</option>
+            </select>
+
+            <button>Search</button>
+        </form>
+
+        <div class="grid">
+
+            {% for p in products %}
+
+                <div class="card">
+
+                    {% if p.image %}
+                        <img src="{{ p.image }}" alt="{{ p.name }}">
+                    {% else %}
+                        <div class="placeholder">🎨 Handmade Craft</div>
+                    {% endif %}
+
+                    <h3>{{ p.name }}</h3>
+
+                    <p>{{ p.description }}</p>
+
+                    <p>Category: {{ p.category }}</p>
+
+                    <p>Artisan: {{ p.artisan_name }}</p>
+
+                    <h3 class="price">₹{{ "%.2f"|format(p.price) }}</h3>
+
+                    {% if session.get('role') == 'customer' %}
+                        <form method="POST"
+                              action="/add-cart/{{ p.id }}">
+                            <button>Add to Cart</button>
+                        </form>
+                    {% elif not session.get('user_id') %}
+                        <a class="button" href="/login">
+                            Login to Purchase
+                        </a>
+                    {% endif %}
+
+                </div>
+
+            {% else %}
+                <p>No products found.</p>
+            {% endfor %}
+
+        </div>
+
+
+    <!-- ARTISAN DASHBOARD -->
+    {% elif page == 'artisan' %}
+
+        <h1>Artisan Dashboard</h1>
+
+        <h3>Welcome, {{ session.get('name') }}!</h3>
+
+        <div class="form-box">
+            <h2>Upload New Handmade Product</h2>
+
+            <form method="POST" action="/artisan">
+
+                <label>Product Name</label>
+                <input name="name" required>
+
+                <label>Product Description</label>
+                <textarea name="description" required></textarea>
+
+                <label>Product Category</label>
+                <select name="category">
+                    <option>Pottery</option>
+                    <option>Jewellery</option>
+                    <option>Wood Crafts</option>
+                    <option>Bamboo Crafts</option>
+                    <option>Paintings</option>
+                </select>
+
+                <label>Price (₹)</label>
+                <input type="number" name="price"
+                       min="0.01" step="0.01" required>
+
+                <label>Product Image URL</label>
+                <input type="url" name="image">
+
+                <button>Upload Product</button>
+
+            </form>
+        </div>
+
+        <h2>My Products</h2>
+
+        <div class="grid">
+
+            {% for p in products %}
+
+                <div class="card">
+                    <h3>{{ p.name }}</h3>
+                    <p>{{ p.category }}</p>
+                    <p>₹{{ p.price }}</p>
+
+                    <form method="POST"
+                          action="/delete-product/{{ p.id }}">
+                        <button class="danger">Delete Product</button>
+                    </form>
+                </div>
+
+            {% else %}
+                <p>You have not uploaded any products yet.</p>
+            {% endfor %}
+
+        </div>
+
+
+    <!-- CUSTOMER DASHBOARD -->
+    {% elif page == 'customer' %}
+
+        <h1>Customer Dashboard</h1>
+
+        <div class="card">
+            <h2>Welcome, {{ session.get('name') }}!</h2>
+
+            <p>Browse and purchase handmade products.</p>
+
+            <a href="/marketplace" class="button">
+                Browse Products
+            </a>
+        </div>
+
+        <h2>My Orders</h2>
+
+        {% for order in orders %}
+
+            <div class="card">
+                <h3>Order #{{ order.id }}</h3>
+
+                <p>Total: ₹{{ order.total }}</p>
+
+                <p>Status:
+                    <strong class="status">
+                        {{ order.status }}
+                    </strong>
+                </p>
+
+                <p>Delivery Address: {{ order.address }}</p>
+            </div>
+
+        {% else %}
+            <p>No orders placed yet.</p>
+        {% endfor %}
+
+
+    <!-- SHOPPING CART -->
+    {% elif page == 'cart' %}
+
+        <h1>Shopping Cart 🛒</h1>
+
+        {% for item in cart_items %}
+
+            <div class="card">
+
+                <h3>{{ item.product.name }}</h3>
+
+                <p>Price: ₹{{ item.product.price }}</p>
+
+                <p>Quantity: {{ item.quantity }}</p>
+
+                <p>Subtotal: ₹{{ item.subtotal }}</p>
+
+                <form method="POST"
+                      action="/remove-cart/{{ item.product.id }}">
+                    <button class="danger">Remove</button>
+                </form>
+
+            </div>
+
+        {% else %}
+            <p>Your shopping cart is empty.</p>
+        {% endfor %}
+
+        <h2>Total: ₹{{ total }}</h2>
+
+        {% if cart_items %}
+
+            <div class="form-box">
+
+                <h2>Order Placement</h2>
+
+                <form method="POST" action="/checkout">
+
+                    <label>Delivery Address</label>
+
+                    <textarea name="address" required
+                    placeholder="Enter your full delivery address"></textarea>
+
+                    <button>Place Order</button>
+
+                </form>
+
+            </div>
+
+        {% endif %}
+
+
+    <!-- ORDER CONFIRMATION -->
+    {% elif page == 'confirmation' %}
+
+        <div class="form-box">
+            <h1>🎉 Order Confirmed!</h1>
+
+            <h3>Order ID: #{{ order.id }}</h3>
+
+            <h3>Total: ₹{{ order.total }}</h3>
+
+            <p>Order Status: {{ order.status }}</p>
+
+            <p>Thank you for supporting local artisans!</p>
+
+            <a class="button" href="/customer">
+                View My Orders
+            </a>
+        </div>
+
+
+    <!-- ADMIN DASHBOARD -->
+    {% elif page == 'admin' %}
+
+        <h1>Administrator Dashboard</h1>
+
+        <div class="grid">
+
+            <div class="card">
+                <h2>{{ users|length }}</h2>
+                <p>Total Users</p>
+            </div>
+
+            <div class="card">
+                <h2>{{ products|length }}</h2>
+                <p>Total Products</p>
+            </div>
+
+            <div class="card">
+                <h2>{{ orders|length }}</h2>
+                <p>Total Orders</p>
+            </div>
+
+        </div>
+
+        <h2>Registered Users</h2>
+
+        {% for u in users %}
+            <div class="card">
+                <strong>{{ u.name }}</strong>
+                <p>{{ u.email }}</p>
+                <p>Role: {{ u.role }}</p>
+            </div>
+        {% endfor %}
+
+        <h2>Manage Orders and Delivery</h2>
+
+        {% for o in orders %}
+
+            <div class="card">
+
+                <h3>Order #{{ o.id }}</h3>
+
+                <p>Customer: {{ o.customer_name }}</p>
+
+                <p>Amount: ₹{{ o.total }}</p>
+
+                <p>Address: {{ o.address }}</p>
+
+                <p>Current Status: {{ o.status }}</p>
+
+                <form method="POST"
+                      action="/update-status/{{ o.id }}">
+
+                    <select name="status">
+                        {% for status in
+                        ['Pending','Confirmed','Shipped','Delivered','Cancelled'] %}
+
+                            <option value="{{ status }}"
+                            {% if status == o.status %}selected{% endif %}>
+                                {{ status }}
+                            </option>
+
+                        {% endfor %}
+                    </select>
+
+                    <button>Update Delivery Status</button>
+
+                </form>
+
+            </div>
+
+        {% else %}
+            <p>No orders yet.</p>
+        {% endfor %}
+
+    {% endif %}
+
+</main>
+
+<footer>
+    <h3>CraftConnect 🪷</h3>
+    <p>Local Artisan and Handicraft Marketplace</p>
+    <p>Supporting Local Artisans ❤️</p>
+</footer>
+
+<script src="{{ url_for('static', filename='script.js') }}"></script>
+
+</body>
+</html>
