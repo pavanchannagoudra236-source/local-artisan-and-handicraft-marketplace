@@ -1,6 +1,6 @@
 # 🪷 CraftConnect - Local Artisan & Handicraft Marketplace
 
-CraftConnect is a full-stack Flask web application designed to connect local artisans with customers. It provides user management, product listings, category filtering, a shopping cart, order placement, and an administrative order management system.
+CraftConnect is a full-stack Flask web application powered by a **Supabase (PostgreSQL)** backend, designed to connect local artisans with customers. It provides user management, product listings, category filtering, a shopping cart, order placement, and an administrative order management system.
 
 ---
 
@@ -9,9 +9,10 @@ CraftConnect is a full-stack Flask web application designed to connect local art
 ```text
 craftconnect/
 │
-├── app.py                  # Core Flask application & routing
-├── marketplace.db          # SQLite database (pre-configured)
-├── requirements.txt        # Python dependencies (Flask, Werkzeug)
+├── app.py                  # Core Flask application & Supabase integration
+├── supabase_schema.sql     # PostgreSQL schema, indexes & RLS policies
+├── .env.example            # Environment variables template
+├── requirements.txt        # Python dependencies (Flask, Werkzeug, supabase, python-dotenv)
 ├── run.bat                 # 1-Click launcher for Windows
 ├── README.md               # Documentation & usage guide
 │
@@ -22,6 +23,20 @@ craftconnect/
     ├── style.css           # Earthy artisanal theme styling & responsive layout
     └── script.js           # Client-side validation & interactions
 ```
+
+---
+
+## 🗄️ Supabase Backend Setup
+
+1. Create a `.env` file from `.env.example`:
+   ```bash
+   copy .env.example .env
+   ```
+2. Fill in your Supabase project credentials in `.env`:
+   - `SUPABASE_URL`: Your project API URL
+   - `SUPABASE_KEY`: Your publishable key (`sb_publishable_...`)
+   - `SUPABASE_SERVICE_ROLE_KEY`: Your secret/service_role key from **Supabase Dashboard → Project Settings → API Keys** (kept private on the Flask server, never exposed to browsers)
+3. Apply [`supabase_schema.sql`](supabase_schema.sql) to your Supabase database (already applied if using the connected project).
 
 ---
 

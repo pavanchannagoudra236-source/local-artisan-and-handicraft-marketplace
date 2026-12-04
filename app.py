@@ -1,31 +1,66 @@
-from flask import Flask, render_template, request, redirect, url_for, session, flash
-import sqlite3
-import os
-from werkzeug.security import generate_password_hash, check_password_hash
 from functools import wraps
+import os
+
+from dotenv import load_dotenv
+from flask import Flask, flash, redirect, render_template, request, session, url_for
+from supabase import Client, create_client
+from werkzeug.security import check_password_hash, generate_password_hash
+
+load_dotenv()
 
 app = Flask(__name__)
-app.secret_key = "craftconnect-secret-key-change-in-production"
+app.secret_key = os.getenv("FLASK_SECRET_KEY", "craftconnect-secret-key-change-in-production")
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATABASE = os.path.join(BASE_DIR, "marketplace.db")
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
+SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip()
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 
 
 # ---------------------------------
-# DATABASE CONNECTION
+# SUPABASE CLIENT HELPERS
 # ---------------------------------
 
-def get_db():
-    db = sqlite3.connect(DATABASE)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys = ON")
-    return db
+def has_service_role() -> bool:
+    """Return True when the server-side service role key is configured."""
+    return bool(SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY)
 
 
-# Create database tables
-def initialize_database():
-    from database import create_tables
-    create_tables()
+def get_supabase(admin: bool = False) -> Client:
+    """Create a Supabase client using service_role (server) or publishable key."""
+    if not SUPABASE_URL:
+        raise RuntimeError("SUPABASE_URL is not configured in .env")
+
+    key = SUPABASE_SERVICE_ROLE_KEY if (admin and SUPABASE_SERVICE_ROLE_KEY) else SUPABASE_KEY
+    if not key:
+        raise RuntimeError("SUPABASE_KEY is not configured in .env")
+
+    return create_client(SUPABASE_URL, key)
+
+
+def _format_products(rows: list[dict]) -> list[dict]:
+    """Normalize joined artisan name and numeric price for templates."""
+    formatted = []
+    for row in rows:
+        item = dict(row)
+        user_info = item.pop("users", None)
+        if isinstance(user_info, dict):
+            item["artisan_name"] = user_info.get("name", "Local Artisan")
+        else:
+            item["artisan_name"] = item.get("artisan_name") or "Local Artisan"
+        item["price"] = float(item["price"])
+        formatted.append(item)
+    return formatted
+
+
+def _require_service_role_flash() -> bool:
+    """Flash a setup hint if SUPABASE_SERVICE_ROLE_KEY is missing."""
+    if not has_service_role():
+        flash(
+            "Add SUPABASE_SERVICE_ROLE_KEY to your .env file "
+            "(Supabase Dashboard -> Project Settings -> API Keys) to enable accounts and orders."
+        )
+        return False
+    return True
 
 
 # ---------------------------------
@@ -33,34 +68,24 @@ def initialize_database():
 # ---------------------------------
 
 def login_required(function):
-
     @wraps(function)
     def wrapper(*args, **kwargs):
-
         if "user_id" not in session:
             flash("Please login first.")
             return redirect(url_for("login"))
-
         return function(*args, **kwargs)
-
     return wrapper
 
 
 def role_required(role):
-
     def decorator(function):
-
         @wraps(function)
         def wrapper(*args, **kwargs):
-
             if session.get("role") != role:
                 flash("You are not authorized to access this page.")
                 return redirect(url_for("home"))
-
             return function(*args, **kwargs)
-
         return wrapper
-
     return decorator
 
 
@@ -70,23 +95,12 @@ def role_required(role):
 
 @app.route("/")
 def home():
+    sb = get_supabase(admin=has_service_role())
+    select_cols = "*, users(name)" if has_service_role() else "*"
+    res = sb.table("products").select(select_cols).order("id", desc=True).execute()
+    products = _format_products(res.data or [])
 
-    db = get_db()
-
-    products = db.execute("""
-        SELECT products.*, users.name AS artisan_name
-        FROM products
-        JOIN users ON products.artisan_id = users.id
-        ORDER BY products.id DESC
-    """).fetchall()
-
-    db.close()
-
-    return render_template(
-        "index.html",
-        page="home",
-        products=products
-    )
+    return render_template("index.html", page="home", products=products)
 
 
 # ---------------------------------
@@ -95,8 +109,9 @@ def home():
 
 @app.route("/register", methods=["GET", "POST"])
 def register():
-
     if request.method == "POST":
+        if not _require_service_role_flash():
+            return redirect(url_for("register"))
 
         name = request.form["name"].strip()
         email = request.form["email"].strip().lower()
@@ -111,28 +126,20 @@ def register():
             flash("Invalid account type.")
             return redirect(url_for("register"))
 
-        db = get_db()
-
-        try:
-            db.execute("""
-                INSERT INTO users(name,email,password,role)
-                VALUES(?,?,?,?)
-            """, (
-                name,
-                email,
-                generate_password_hash(password),
-                role
-            ))
-
-            db.commit()
-            flash("Registration successful! Please login.")
-
-        except sqlite3.IntegrityError:
+        sb = get_supabase(admin=True)
+        existing = sb.table("users").select("id").eq("email", email).execute()
+        if existing.data:
             flash("Email already registered.")
+            return redirect(url_for("login"))
 
-        finally:
-            db.close()
+        sb.table("users").insert({
+            "name": name,
+            "email": email,
+            "password": generate_password_hash(password),
+            "role": role,
+        }).execute()
 
+        flash("Registration successful! Please login.")
         return redirect(url_for("login"))
 
     return render_template("index.html", page="register")
@@ -144,37 +151,28 @@ def register():
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
-
     if request.method == "POST":
+        if not _require_service_role_flash():
+            return redirect(url_for("login"))
 
         email = request.form["email"].strip().lower()
         password = request.form["password"]
 
-        db = get_db()
-
-        user = db.execute(
-            "SELECT * FROM users WHERE email = ?",
-            (email,)
-        ).fetchone()
-
-        db.close()
+        sb = get_supabase(admin=True)
+        res = sb.table("users").select("*").eq("email", email).limit(1).execute()
+        user = res.data[0] if res.data else None
 
         if user and check_password_hash(user["password"], password):
-
             session.clear()
-
             session["user_id"] = user["id"]
             session["name"] = user["name"]
             session["role"] = user["role"]
 
             if user["role"] == "artisan":
                 return redirect(url_for("artisan"))
-
-            elif user["role"] == "customer":
+            if user["role"] == "customer":
                 return redirect(url_for("customer"))
-
-            else:
-                return redirect(url_for("admin"))
+            return redirect(url_for("admin"))
 
         flash("Invalid email or password.")
 
@@ -187,11 +185,8 @@ def login():
 
 @app.route("/logout")
 def logout():
-
     session.clear()
-
     flash("Logged out successfully.")
-
     return redirect(url_for("home"))
 
 
@@ -203,11 +198,12 @@ def logout():
 @login_required
 @role_required("artisan")
 def artisan():
+    if not _require_service_role_flash():
+        return redirect(url_for("home"))
 
-    db = get_db()
+    sb = get_supabase(admin=True)
 
     if request.method == "POST":
-
         name = request.form["name"].strip()
         description = request.form["description"].strip()
         category = request.form["category"]
@@ -219,56 +215,40 @@ def artisan():
 
         if not name or price <= 0:
             flash("Enter valid product details.")
-            db.close()
             return redirect(url_for("artisan"))
 
-        db.execute("""
-            INSERT INTO products
-            (artisan_id,name,description,category,price,image)
-            VALUES(?,?,?,?,?,?)
-        """, (
-            session["user_id"],
-            name,
-            description,
-            category,
-            price,
-            image
-        ))
-
-        db.commit()
+        sb.table("products").insert({
+            "artisan_id": session["user_id"],
+            "name": name,
+            "description": description,
+            "category": category,
+            "price": price,
+            "image": image,
+        }).execute()
 
         flash("Product uploaded successfully!")
 
-    products = db.execute("""
-        SELECT * FROM products
-        WHERE artisan_id = ?
-        ORDER BY id DESC
-    """, (session["user_id"],)).fetchall()
-
-    db.close()
-
-    return render_template(
-        "index.html",
-        page="artisan",
-        products=products
+    res = (
+        sb.table("products")
+        .select("*")
+        .eq("artisan_id", session["user_id"])
+        .order("id", desc=True)
+        .execute()
     )
+    products = _format_products(res.data or [])
+
+    return render_template("index.html", page="artisan", products=products)
 
 
-# Delete artisan product
 @app.route("/delete-product/<int:product_id>", methods=["POST"])
 @login_required
 @role_required("artisan")
 def delete_product(product_id):
+    if not _require_service_role_flash():
+        return redirect(url_for("artisan"))
 
-    db = get_db()
-
-    db.execute("""
-        DELETE FROM products
-        WHERE id = ? AND artisan_id = ?
-    """, (product_id, session["user_id"]))
-
-    db.commit()
-    db.close()
+    sb = get_supabase(admin=True)
+    sb.table("products").delete().eq("id", product_id).eq("artisan_id", session["user_id"]).execute()
 
     flash("Product deleted.")
     return redirect(url_for("artisan"))
@@ -282,22 +262,20 @@ def delete_product(product_id):
 @login_required
 @role_required("customer")
 def customer():
+    if not _require_service_role_flash():
+        return redirect(url_for("home"))
 
-    db = get_db()
-
-    orders = db.execute("""
-        SELECT * FROM orders
-        WHERE customer_id = ?
-        ORDER BY id DESC
-    """, (session["user_id"],)).fetchall()
-
-    db.close()
-
-    return render_template(
-        "index.html",
-        page="customer",
-        orders=orders
+    sb = get_supabase(admin=True)
+    res = (
+        sb.table("orders")
+        .select("*")
+        .eq("customer_id", session["user_id"])
+        .order("id", desc=True)
+        .execute()
     )
+    orders = res.data or []
+
+    return render_template("index.html", page="customer", orders=orders)
 
 
 # ---------------------------------
@@ -306,36 +284,22 @@ def customer():
 
 @app.route("/marketplace")
 def marketplace():
-
     search = request.args.get("search", "").strip()
     category = request.args.get("category", "")
 
-    db = get_db()
+    sb = get_supabase(admin=has_service_role())
+    select_cols = "*, users(name)" if has_service_role() else "*"
+    query = sb.table("products").select(select_cols)
 
-    query = """
-        SELECT products.*, users.name AS artisan_name
-        FROM products
-        JOIN users ON products.artisan_id = users.id
-        WHERE products.name LIKE ?
-    """
-
-    values = ["%" + search + "%"]
-
+    if search:
+        query = query.ilike("name", f"%{search}%")
     if category:
-        query += " AND products.category = ?"
-        values.append(category)
+        query = query.eq("category", category)
 
-    query += " ORDER BY products.id DESC"
+    res = query.order("id", desc=True).execute()
+    products = _format_products(res.data or [])
 
-    products = db.execute(query, values).fetchall()
-
-    db.close()
-
-    return render_template(
-        "index.html",
-        page="marketplace",
-        products=products
-    )
+    return render_template("index.html", page="marketplace", products=products)
 
 
 # ---------------------------------
@@ -346,29 +310,18 @@ def marketplace():
 @login_required
 @role_required("customer")
 def add_cart(product_id):
-
-    db = get_db()
-
-    product = db.execute(
-        "SELECT id FROM products WHERE id = ?",
-        (product_id,)
-    ).fetchone()
-
-    db.close()
-
-    if not product:
+    sb = get_supabase(admin=has_service_role())
+    res = sb.table("products").select("id").eq("id", product_id).limit(1).execute()
+    if not res.data:
         flash("Product not found.")
         return redirect(url_for("marketplace"))
 
-    cart = session.get("cart", {})
-
+    cart_data = session.get("cart", {})
     key = str(product_id)
-    cart[key] = cart.get(key, 0) + 1
-
-    session["cart"] = cart
+    cart_data[key] = cart_data.get(key, 0) + 1
+    session["cart"] = cart_data
 
     flash("Product added to cart!")
-
     return redirect(url_for("marketplace"))
 
 
@@ -380,49 +333,38 @@ def add_cart(product_id):
 @login_required
 @role_required("customer")
 def cart():
-
+    cart_data = session.get("cart", {})
     cart_items = []
-    total = 0
+    total = 0.0
 
-    db = get_db()
+    if cart_data:
+        sb = get_supabase(admin=has_service_role())
+        product_ids = [int(pid) for pid in cart_data.keys()]
+        res = sb.table("products").select("*").in_("id", product_ids).execute()
+        products_by_id = {p["id"]: p for p in (res.data or [])}
 
-    for product_id, quantity in session.get("cart", {}).items():
+        for pid_str, quantity in cart_data.items():
+            product = products_by_id.get(int(pid_str))
+            if product:
+                price = float(product["price"])
+                subtotal = price * quantity
+                total += subtotal
+                cart_items.append({
+                    "product": {**product, "price": price},
+                    "quantity": quantity,
+                    "subtotal": round(subtotal, 2),
+                })
 
-        product = db.execute(
-            "SELECT * FROM products WHERE id = ?",
-            (int(product_id),)
-        ).fetchone()
-
-        if product:
-
-            subtotal = product["price"] * quantity
-            total += subtotal
-
-            cart_items.append({
-                "product": product,
-                "quantity": quantity,
-                "subtotal": subtotal
-            })
-
-    db.close()
-
-    return render_template(
-        "index.html",
-        page="cart",
-        cart_items=cart_items,
-        total=total
-    )
+    return render_template("index.html", page="cart", cart_items=cart_items, total=round(total, 2))
 
 
 @app.route("/remove-cart/<int:product_id>", methods=["POST"])
 @login_required
 @role_required("customer")
 def remove_cart(product_id):
-
-    cart = session.get("cart", {})
-    cart.pop(str(product_id), None)
-    session["cart"] = cart
-
+    cart_data = session.get("cart", {})
+    cart_data.pop(str(product_id), None)
+    session["cart"] = cart_data
     return redirect(url_for("cart"))
 
 
@@ -434,80 +376,63 @@ def remove_cart(product_id):
 @login_required
 @role_required("customer")
 def checkout():
+    if not _require_service_role_flash():
+        return redirect(url_for("cart"))
 
     address = request.form["address"].strip()
-    cart = session.get("cart", {})
+    cart_data = session.get("cart", {})
 
-    if not address or len(address) < 5 or not cart:
+    if not address or len(address) < 5 or not cart_data:
         flash("Enter a valid address and add products to your cart.")
         return redirect(url_for("cart"))
 
-    db = get_db()
+    sb = get_supabase(admin=True)
 
     try:
-        db.execute("BEGIN IMMEDIATE")
+        product_ids = [int(pid) for pid in cart_data.keys()]
+        res = sb.table("products").select("*").in_("id", product_ids).execute()
+        products_by_id = {p["id"]: p for p in (res.data or [])}
 
         items = []
-        total = 0
+        total = 0.0
 
-        for product_id, quantity in cart.items():
-
-            product = db.execute(
-                "SELECT * FROM products WHERE id = ?",
-                (int(product_id),)
-            ).fetchone()
-
+        for pid_str, quantity in cart_data.items():
+            product = products_by_id.get(int(pid_str))
             if not product:
                 raise ValueError("Product unavailable.")
-
             if quantity < 1 or quantity > 100:
                 raise ValueError("Invalid quantity.")
 
-            subtotal = product["price"] * quantity
-            total += subtotal
+            price = float(product["price"])
+            total += price * quantity
+            items.append((product["id"], quantity, price))
 
-            items.append((product, quantity))
+        order_res = sb.table("orders").insert({
+            "customer_id": session["user_id"],
+            "total": round(total, 2),
+            "address": address,
+            "status": "Pending",
+        }).execute()
 
-        cursor = db.execute("""
-            INSERT INTO orders(customer_id,total,address,status)
-            VALUES(?,?,?,'Pending')
-        """, (
-            session["user_id"],
-            total,
-            address
-        ))
+        order_id = order_res.data[0]["id"]
 
-        order_id = cursor.lastrowid
-
-        for product, quantity in items:
-
-            db.execute("""
-                INSERT INTO order_items
-                (order_id,product_id,quantity,price)
-                VALUES(?,?,?,?)
-            """, (
-                order_id,
-                product["id"],
-                quantity,
-                product["price"]
-            ))
-
-        db.commit()
+        order_items_payload = [
+            {
+                "order_id": order_id,
+                "product_id": prod_id,
+                "quantity": qty,
+                "price": price,
+            }
+            for prod_id, qty, price in items
+        ]
+        sb.table("order_items").insert(order_items_payload).execute()
 
         session["cart"] = {}
-
-        return redirect(url_for(
-            "confirmation",
-            order_id=order_id
-        ))
+        return redirect(url_for("confirmation", order_id=order_id))
 
     except Exception:
-        db.rollback()
         flash("Unable to place order. Please try again.")
         return redirect(url_for("cart"))
-
-    finally:
-        db.close()
 
 
 # ---------------------------------
@@ -518,28 +443,25 @@ def checkout():
 @login_required
 @role_required("customer")
 def confirmation(order_id):
+    if not _require_service_role_flash():
+        return redirect(url_for("customer"))
 
-    db = get_db()
-
-    order = db.execute("""
-        SELECT * FROM orders
-        WHERE id = ? AND customer_id = ?
-    """, (
-        order_id,
-        session["user_id"]
-    )).fetchone()
-
-    db.close()
+    sb = get_supabase(admin=True)
+    res = (
+        sb.table("orders")
+        .select("*")
+        .eq("id", order_id)
+        .eq("customer_id", session["user_id"])
+        .limit(1)
+        .execute()
+    )
+    order = res.data[0] if res.data else None
 
     if not order:
         flash("Order not found.")
         return redirect(url_for("customer"))
 
-    return render_template(
-        "index.html",
-        page="confirmation",
-        order=order
-    )
+    return render_template("index.html", page="confirmation", order=order)
 
 
 # ---------------------------------
@@ -550,67 +472,56 @@ def confirmation(order_id):
 @login_required
 @role_required("admin")
 def admin():
+    if not _require_service_role_flash():
+        return redirect(url_for("home"))
 
-    db = get_db()
+    sb = get_supabase(admin=True)
 
-    users = db.execute(
-        "SELECT id,name,email,role FROM users"
-    ).fetchall()
+    users = (sb.table("users").select("id, name, email, role").execute().data) or []
+    raw_orders = (
+        sb.table("orders")
+        .select("*, users(name)")
+        .order("id", desc=True)
+        .execute()
+        .data
+    ) or []
 
-    orders = db.execute("""
-        SELECT orders.*, users.name AS customer_name
-        FROM orders
-        JOIN users ON orders.customer_id = users.id
-        ORDER BY orders.id DESC
-    """).fetchall()
+    orders = []
+    for o in raw_orders:
+        order_item = dict(o)
+        user_info = order_item.pop("users", None)
+        order_item["customer_name"] = user_info.get("name", "Customer") if isinstance(user_info, dict) else "Customer"
+        orders.append(order_item)
 
-    products = db.execute(
-        "SELECT * FROM products"
-    ).fetchall()
-
-    db.close()
+    products = (sb.table("products").select("*").execute().data) or []
 
     return render_template(
         "index.html",
         page="admin",
         users=users,
         orders=orders,
-        products=products
+        products=products,
     )
 
 
-# Update order delivery status
 @app.route("/update-status/<int:order_id>", methods=["POST"])
 @login_required
 @role_required("admin")
 def update_status(order_id):
+    if not _require_service_role_flash():
+        return redirect(url_for("admin"))
 
     status = request.form["status"]
-
-    allowed = [
-        "Pending",
-        "Confirmed",
-        "Shipped",
-        "Delivered",
-        "Cancelled"
-    ]
+    allowed = ["Pending", "Confirmed", "Shipped", "Delivered", "Cancelled"]
 
     if status not in allowed:
         flash("Invalid order status.")
         return redirect(url_for("admin"))
 
-    db = get_db()
-
-    db.execute(
-        "UPDATE orders SET status = ? WHERE id = ?",
-        (status, order_id)
-    )
-
-    db.commit()
-    db.close()
+    sb = get_supabase(admin=True)
+    sb.table("orders").update({"status": status}).eq("id", order_id).execute()
 
     flash("Delivery status updated.")
-
     return redirect(url_for("admin"))
 
 
@@ -619,8 +530,5 @@ def update_status(order_id):
 # ---------------------------------
 
 if __name__ == "__main__":
-
-    initialize_database()
-
-    print("CraftConnect server starting at http://127.0.0.1:5000")
+    print("CraftConnect (Supabase Backend) starting at http://127.0.0.1:5000")
     app.run(debug=True, port=5000)
